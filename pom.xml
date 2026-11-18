@@ -10,22 +10,22 @@
 
   <name>salesforce-java-tools</name>
   <description>TODO</description>
-  <url>https://github.com/impactupgrade/salesforce-java-tools</url>
+  <url>https://github.com/Scenic-Route-Systems/salesforce-java-tools</url>
   <scm>
-    <url>https://github.com/impactupgrade/salesforce-java-tools</url>
+    <url>https://github.com/Scenic-Route-Systems/salesforce-java-tools</url>
   </scm>
   <licenses>
     <license>
       <name>GNU Affero General Public License</name>
-      <url>https://github.com/impactupgrade/salesforce-java-tools/blob/master/agpl-3.0.txt</url>
+      <url>https://github.com/Scenic-Route-Systems/salesforce-java-tools/blob/master/agpl-3.0.txt</url>
     </license>
   </licenses>
   <developers>
     <developer>
       <name>Brett Meyer</name>
-      <email>brett@impactupgrade.com</email>
-      <organization>Impact Upgrade</organization>
-      <organizationUrl>https://www.impactupgrade.com</organizationUrl>
+      <email>brett@scenicroute.systems</email>
+      <organization>Scenic Route Systems</organization>
+      <organizationUrl>https://scenicroute.systems/</organizationUrl>
     </developer>
   </developers>
 
@@ -182,20 +182,10 @@
   </profiles>
 
   <repositories>
-    <!-- allow sonatype snapshots, primarily for open source SDKs from Impact Upgrade -->
+    <!-- allow sonatype snapshots, primarily for open source SDKs from Scenic Route Systems -->
     <repository>
       <id>central-portal-snapshots</id>
       <url>https://central.sonatype.com/repository/maven-snapshots/</url>
-      <releases>
-        <enabled>false</enabled>
-      </releases>
-      <snapshots>
-        <enabled>true</enabled>
-      </snapshots>
-    </repository>
-    <repository>
-      <id>oss.sonatype.org-snapshot</id>
-      <url>https://oss.sonatype.org/content/repositories/snapshots</url>
       <releases>
         <enabled>false</enabled>
       </releases>

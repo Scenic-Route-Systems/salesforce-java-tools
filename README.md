@@ -2,11 +2,11 @@
 
 Working with the Salesforce Parnter API and Enterprise API can be a **pain**. Although we're old school and appreciate some of the benefits of strongly-typed SOAP contracts, it's easy to wind up with a solution that's brittle and not resilient.
 
-salesforce-java-tools is the backbone of all our deep Salesforce integrations within the [Nonprofit Nucleus](https://www.impactupgrade.com/nonprofit-nucleus/) engine. In particular, <a href="https://github.com/impactupgrade/salesforce-java-tools/blob/master/src/main/java/com/impactupgrade/integration/sfdc/SFDCPartnerAPIClient.java">SFDCPartnerAPIClient</a> supports all the bells-and-whistles and hardening we require: mapping between Partner API and Enterprise API objects, batched actions, retries, paging, session/connection caching, and DRY helper methods.
+salesforce-java-tools is the backbone of all our deep Salesforce integrations within the [Impact Nucleus](https://github.com/Scenic-Route-Systems/nucleus-engine/) engine. In particular, <a href="https://github.com/Scenic-Route-Systems/salesforce-java-tools/blob/master/src/main/java/com/impactupgrade/integration/sfdc/SFDCPartnerAPIClient.java">SFDCPartnerAPIClient</a> supports all the bells-and-whistles and hardening we require: mapping between Partner API and Enterprise API objects, batched actions, retries, paging, session/connection caching, and DRY helper methods.
 
-## Impact Upgrade
+## Scenic Route Systems
 
-[Impact Upgrade](https://www.impactupgrade.com) is a tech and operations consulting company that solely partners with nonprofits and for-good businesses. We make the complex simple, focusing on back-office operations and making big ideas a reality. Don't fight a multiple-front battle! You know your mission. We know tech.
+[Scenic Route Systems](https://scenicroute.systems/) is a software engineering and data company that partners with nonprofits and people-serving businesses. We provide tech-for-humans, making the complex simple so organizations can focus on impact. FOCUS AREAS: integration, automation, databases & CRMs, data-intensive software development, at-scale systems, long-term partnerships, and consulting. We'd love to serve you!
 
 ## Usage
 
@@ -16,7 +16,7 @@ Add the following Maven dependency:
 <dependency>
     <groupId>com.impactupgrade.integration</groupId>
     <artifactId>salesforce-java-tools</artifactId>
-    <version>0.3.2-SNAPSHOT</version>
+    <version>1.0.0-SNAPSHOT</version>
 </dependency>
 ```
 
