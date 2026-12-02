@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class SFDCPartnerAPIClientTest {
 
-  private static final SFDCPartnerAPIClient CLIENT = new SFDCPartnerAPIClient("", "", ""){};
+  private static final SFDCPartnerAPIClient CLIENT = new SFDCPartnerAPIClient("", "", "https://foobar.my.salesforce.com"){};
 
   @Test
   public void testToPartner() {

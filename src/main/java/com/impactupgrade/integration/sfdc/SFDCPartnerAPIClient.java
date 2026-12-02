@@ -1,5 +1,7 @@
 package com.impactupgrade.integration.sfdc;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Strings;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
@@ -17,14 +19,24 @@ import com.sforce.soap.partner.fault.UnexpectedErrorFault;
 import com.sforce.soap.partner.sobject.SObject;
 import com.sforce.ws.ConnectionException;
 import com.sforce.ws.ConnectorConfig;
+import com.sforce.ws.SessionRenewer;
 import com.sforce.ws.bind.XmlObject;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import javax.xml.namespace.QName;
+import java.io.IOException;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -48,10 +60,15 @@ public class SFDCPartnerAPIClient {
 
   private static final Logger log = LogManager.getLogger(SFDCPartnerAPIClient.class.getName());
 
+  // SOAP login() is retired by Salesforce (unavailable in API 65.0+, removed from all versions in Summer '27). We
+  // instead authenticate with the OAuth 2.0 Client Credentials flow, using an External Client App that has the flow
+  // enabled and a "Run As" integration user assigned. The resulting access token is used as the SOAP session ID.
   private static final class AuthContext {
-    private String username;
-    private String password;
-    private String url;
+    private String clientId;
+    private String clientSecret;
+    // the org's normalized My Domain URL, ex: https://acme.my.salesforce.com
+    // (or https://acme--sandbox.sandbox.my.salesforce.com)
+    private String myDomainUrl;
 
     // Implement equals/hashcode so the Guava cache can use this as a key!
 
@@ -60,16 +77,27 @@ public class SFDCPartnerAPIClient {
       if (this == o) return true;
       if (o == null || getClass() != o.getClass()) return false;
       AuthContext that = (AuthContext) o;
-      return username.equals(that.username) &&
-          password.equals(that.password) &&
-          url.equals(that.url);
+      return clientId.equals(that.clientId) &&
+          clientSecret.equals(that.clientSecret) &&
+          myDomainUrl.equals(that.myDomainUrl);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(username, password, url);
+      return Objects.hash(clientId, clientSecret, myDomainUrl);
     }
   }
+
+  private record OAuthToken(String accessToken, String instanceUrl, String identityUrl) {}
+
+  // Keep the API version in lockstep with the force-partner-api jar (END_POINT ends in /services/Soap/u/{version}).
+  private static final String API_VERSION = Connector.END_POINT.substring(Connector.END_POINT.lastIndexOf('/') + 1);
+  private static final String PARTNER_SOAP_PATH = "/services/Soap/u/" + API_VERSION;
+  private static final String METADATA_SOAP_PATH = "/services/Soap/m/" + API_VERSION;
+  private static final QName SESSION_HEADER_QNAME = new QName("urn:partner.soap.sforce.com", "SessionHeader");
+
+  private static final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
+  private static final ObjectMapper objectMapper = new ObjectMapper();
 
   private final AuthContext authContext;
   private final Supplier<PartnerConnection> partnerConnection;
@@ -80,11 +108,11 @@ public class SFDCPartnerAPIClient {
   // The number of min we can cache and continue to use an open session to the SFDC API. In SFDC Setup, the
   // Session Settings allow you to configure a timeout value as low as 15 min (we default to that, just in case).
   // But that's configurable up to 24 hours. Pass in a sessionTtlMin value that matches your settings
-  // to minimize the number of login calls!
+  // to minimize the number of OAuth token requests!
   private static final String _sessionTtlMin = System.getenv("SFDC_SESSION_TIMEOUT_MIN");
   private static final int sessionTtlMin = Strings.isNullOrEmpty(_sessionTtlMin) ? 15 : Integer.parseInt(_sessionTtlMin);
 
-  // The creation of PartnerConnection is expensive, as it provisions itself and calls SF to log in. Instead of
+  // The creation of PartnerConnection is expensive, as it provisions itself and calls SF for an OAuth token. Instead of
   // attempting to optimize using ThreadLocal (memory leaks + not super helpful for large, concurrent use cases like
   // getting slammed by a particular webhook), we opt to use a simple Guava cache with a TTL defined by
   // sessionTtlMin. Key it off the AuthContext. Lazily initialize it so the first caller can configure the TTL.
@@ -93,17 +121,29 @@ public class SFDCPartnerAPIClient {
       .build(new CacheLoader<>() {
         @Override
         public PartnerConnection load(AuthContext authContext) {
-          log.info("loading new SFDC connection for {}", authContext.username);
+          log.info("loading new SFDC connection for {}", authContext.myDomainUrl);
 
-          ConnectorConfig connectorConfig = new ConnectorConfig();
-          connectorConfig.setUsername(authContext.username);
-          connectorConfig.setPassword(authContext.password);
-          connectorConfig.setAuthEndpoint(authContext.url);
-
-//          connectorConfig.setTraceMessage(true);
-//          connectorConfig.setPrettyPrintXml(true);
           try {
+            OAuthToken token = requestAccessToken(authContext);
+
+            // Supplying a session ID + service endpoint tells WSC to skip its own SOAP login() call.
+            ConnectorConfig connectorConfig = new ConnectorConfig();
+            connectorConfig.setSessionId(token.accessToken());
+            connectorConfig.setAuthEndpoint(token.instanceUrl() + PARTNER_SOAP_PATH);
+            connectorConfig.setServiceEndpoint(token.instanceUrl() + PARTNER_SOAP_PATH);
+//            connectorConfig.setTraceMessage(true);
+//            connectorConfig.setPrettyPrintXml(true);
+
             PartnerConnection partnerConnection = Connector.newConnection(connectorConfig);
+
+            // When WSC sees an expired session, it calls the renewer and transparently retries the request once.
+            connectorConfig.setSessionRenewer(config -> {
+              renewSession(authContext, partnerConnection);
+              SessionRenewer.SessionRenewalHeader header = new SessionRenewer.SessionRenewalHeader();
+              header.name = SESSION_HEADER_QNAME;
+              header.headerElement = partnerConnection.getSessionHeader();
+              return header;
+            });
 
             // Fuzzy duplicating detection rules are super helpful when using the web dashboard, but can wreck havoc
             // on data integrations through the API. Globally disable duplicate checks on inserts/updates.
@@ -121,11 +161,29 @@ public class SFDCPartnerAPIClient {
     return partnerConnection.get();
   }
 
-  public SFDCPartnerAPIClient(String username, String password, String url) {
+  /**
+   * @param clientId the External Client App's consumer key
+   * @param clientSecret the External Client App's consumer secret
+   * @param myDomainUrl the org's My Domain URL, ex: https://acme.my.salesforce.com or acme.my.salesforce.com
+   *            (https is assumed if no scheme is given; any path is ignored). Note that the generic
+   *            login.salesforce.com / test.salesforce.com hosts are not supported by the Client Credentials flow.
+   */
+  public SFDCPartnerAPIClient(String clientId, String clientSecret, String myDomainUrl) {
     authContext = new AuthContext();
-    authContext.username = username;
-    authContext.password = password;
-    authContext.url = url;
+    authContext.clientId = clientId;
+    authContext.clientSecret = clientSecret;
+
+    // Tolerate a bare host (default to https) or a full URL (ex: a legacy SOAP auth endpoint), keeping only
+    // scheme + host. Ex: acme.my.salesforce.com/services/Soap/u/55.0 -> https://acme.my.salesforce.com
+    if (Strings.isNullOrEmpty(myDomainUrl)) {
+      authContext.myDomainUrl = myDomainUrl;
+    }
+    String trimmedUrl = myDomainUrl.trim();
+    if (!trimmedUrl.contains("://")) {
+      trimmedUrl = "https://" + trimmedUrl;
+    }
+    URI baseUri = URI.create(trimmedUrl);
+    authContext.myDomainUrl = baseUri.getScheme() + "://" + baseUri.getRawAuthority();
 
     partnerConnection = () -> {
       try {
@@ -137,16 +195,97 @@ public class SFDCPartnerAPIClient {
   }
 
   /**
+   * @return the org's normalized My Domain URL, ex: https://acme.my.salesforce.com
+   */
+  public String getMyDomainUrl() {
+    return authContext.myDomainUrl;
+  }
+
+  /**
    * Note that we're not actually calling this method (partnerConnection, further down, handles its own auth).
-   * However, other SFDC integration APIs (Bulk, Metadata, etc.) need to login through SOAP in order to get a sessionId
-   * and the server endpoints. We supply this endpoint as a helper.
+   * However, other SFDC integration APIs (Bulk, Metadata, etc.) need a sessionId and the server endpoints. We supply
+   * this endpoint as a helper. It fetches a fresh OAuth access token (also applied to this client's cached connection)
+   * and returns it in a LoginResult for compatibility.
    */
   public LoginResult login() throws ConnectionException {
     // Callers of this method are always manual tasks from the UI, so it's ok to not retry the connection.
-    LoginResult loginResult = partnerConnection.get().login(authContext.username, authContext.password);
+    PartnerConnection connection = partnerConnection.get();
+    OAuthToken token = renewSession(authContext, connection);
+
+    LoginResult loginResult = new LoginResult();
+    loginResult.setSessionId(token.accessToken());
+    loginResult.setServerUrl(connection.getConfig().getServiceEndpoint());
+    loginResult.setMetadataServerUrl(token.instanceUrl() + METADATA_SOAP_PATH);
+    // identity URL format: https://login.salesforce.com/id/{orgId}/{userId}
+    if (!Strings.isNullOrEmpty(token.identityUrl())) {
+      loginResult.setUserId(token.identityUrl().substring(token.identityUrl().lastIndexOf('/') + 1));
+    }
+
     log.info("partner endpoint: " + loginResult.getServerUrl());
     log.info("metadata endpoint: " + loginResult.getMetadataServerUrl());
     return loginResult;
+  }
+
+  /**
+   * OAuth 2.0 Client Credentials flow: POST {My Domain}/services/oauth2/token
+   */
+  private static OAuthToken requestAccessToken(AuthContext authContext) throws ConnectionException {
+    if (Strings.isNullOrEmpty(authContext.myDomainUrl)) {
+      throw new ConnectionException("SFDC My Domain URL is required");
+    }
+    String tokenUrl = authContext.myDomainUrl + "/services/oauth2/token";
+
+    String form = "grant_type=client_credentials"
+        + "&client_id=" + URLEncoder.encode(Strings.nullToEmpty(authContext.clientId), StandardCharsets.UTF_8)
+        + "&client_secret=" + URLEncoder.encode(Strings.nullToEmpty(authContext.clientSecret), StandardCharsets.UTF_8);
+    HttpRequest request = HttpRequest.newBuilder(URI.create(tokenUrl))
+        .timeout(Duration.ofSeconds(60))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString(form))
+        .build();
+
+    try {
+      HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+      JsonNode json = objectMapper.readTree(response.body());
+      if (response.statusCode() != 200 || !json.hasNonNull("access_token") || !json.hasNonNull("instance_url")) {
+        throw new ConnectionException("SFDC OAuth token request to " + tokenUrl + " failed (HTTP "
+            + response.statusCode() + "): " + json.path("error").asText() + " "
+            + json.path("error_description").asText());
+      }
+      return new OAuthToken(
+          json.get("access_token").asText(),
+          json.get("instance_url").asText(),
+          json.path("id").asText(null)
+      );
+    } catch (IOException e) {
+      throw new ConnectionException("SFDC OAuth token request to " + tokenUrl + " failed", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new ConnectionException("SFDC OAuth token request to " + tokenUrl + " was interrupted", e);
+    }
+  }
+
+  /**
+   * Fetch a new access token and apply it to the given (cached, shared) connection.
+   */
+  private static OAuthToken renewSession(
+      AuthContext authContext,
+      PartnerConnection connection
+  ) throws ConnectionException {
+    synchronized (connection) {
+      OAuthToken token = requestAccessToken(authContext);
+      ConnectorConfig config = connection.getConfig();
+      config.setSessionId(token.accessToken());
+      config.setAuthEndpoint(token.instanceUrl() + PARTNER_SOAP_PATH);
+      config.setServiceEndpoint(token.instanceUrl() + PARTNER_SOAP_PATH);
+      connection.setSessionHeader(token.accessToken());
+      return token;
+    }
+  }
+
+  private void renewSession() throws ConnectionException {
+    renewSession(authContext, partnerConnection.get());
   }
 
   public void setDefaultBatchSize(int defaultBatchSize) {
@@ -693,7 +832,7 @@ public class SFDCPartnerAPIClient {
 
         if (e instanceof ApiFault apiFault) {
           if (apiFault instanceof UnexpectedErrorFault && apiFault.getExceptionMessage().contains("INVALID_SESSION_ID")) {
-            partnerConnection.get().login(authContext.username, authContext.password);
+            renewSession();
           } else {
             log.error("query failed due to {}: {}", apiFault.getExceptionCode(), apiFault.getExceptionMessage(), e);
             throw e;
@@ -933,7 +1072,7 @@ public class SFDCPartnerAPIClient {
   
   private <T, R> R retryAfterLogin(SObjectsFunction<T, R> SObjectsFunction, int count, T input, R errorResult) throws InterruptedException {
     try {
-      partnerConnection.get().login(authContext.username, authContext.password);
+      renewSession();
       return SObjectsFunction.apply(count + 1, input);
     } catch (ConnectionException e) {
       return errorResult;
