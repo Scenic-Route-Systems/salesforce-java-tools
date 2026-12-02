@@ -585,6 +585,8 @@ public class SFDCPartnerAPIClient {
         .sorted(Comparator.comparing(SObject::getType)).toArray(SObject[]::new);
   }
 
+  public record BatchResults(List<SaveResult> batchInsertResults, List<SaveResult> batchUpdateResults){}
+
   /**
    * Flush out and act upon any remaining batch operations. This is important to call after your looping logic is
    * finished, since the batch queue will almost always contain additional operations that haven't executed yet
@@ -593,7 +595,6 @@ public class SFDCPartnerAPIClient {
    *
    * @throws InterruptedException
    */
-  public record BatchResults(List<SaveResult> batchInsertResults, List<SaveResult> batchUpdateResults){}
   public BatchResults batchFlush() throws InterruptedException {
     if (!batchInserts.get().isEmpty()) {
       SaveResult[] results = insert(prepareBatchActions(batchInserts.get()));
