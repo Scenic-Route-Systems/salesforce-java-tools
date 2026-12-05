@@ -77,9 +77,9 @@ public class SFDCPartnerAPIClient {
       if (this == o) return true;
       if (o == null || getClass() != o.getClass()) return false;
       AuthContext that = (AuthContext) o;
-      return clientId.equals(that.clientId) &&
-          clientSecret.equals(that.clientSecret) &&
-          myDomainUrl.equals(that.myDomainUrl);
+      return Objects.equals(clientId, that.clientId) &&
+          Objects.equals(clientSecret, that.clientSecret) &&
+          Objects.equals(myDomainUrl, that.myDomainUrl);
     }
 
     @Override
@@ -175,15 +175,17 @@ public class SFDCPartnerAPIClient {
 
     // Tolerate a bare host (default to https) or a full URL (ex: a legacy SOAP auth endpoint), keeping only
     // scheme + host. Ex: acme.my.salesforce.com/services/Soap/u/55.0 -> https://acme.my.salesforce.com
+    // A missing URL is allowed here and rejected at login (see requestAccessToken).
     if (Strings.isNullOrEmpty(myDomainUrl)) {
       authContext.myDomainUrl = myDomainUrl;
+    } else {
+      String trimmedUrl = myDomainUrl.trim();
+      if (!trimmedUrl.contains("://")) {
+        trimmedUrl = "https://" + trimmedUrl;
+      }
+      URI baseUri = URI.create(trimmedUrl);
+      authContext.myDomainUrl = baseUri.getScheme() + "://" + baseUri.getRawAuthority();
     }
-    String trimmedUrl = myDomainUrl.trim();
-    if (!trimmedUrl.contains("://")) {
-      trimmedUrl = "https://" + trimmedUrl;
-    }
-    URI baseUri = URI.create(trimmedUrl);
-    authContext.myDomainUrl = baseUri.getScheme() + "://" + baseUri.getRawAuthority();
 
     partnerConnection = () -> {
       try {

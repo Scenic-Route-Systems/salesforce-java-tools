@@ -1,5 +1,6 @@
 package com.impactupgrade.integration.sfdc;
 
+import com.google.common.base.Throwables;
 import com.sforce.soap.enterprise.sobject.Account;
 import com.sforce.soap.enterprise.sobject.Contact;
 import com.sforce.soap.partner.sobject.SObject;
@@ -12,10 +13,26 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SFDCPartnerAPIClientTest {
 
   private static final SFDCPartnerAPIClient CLIENT = new SFDCPartnerAPIClient("", "", "https://foobar.my.salesforce.com"){};
+
+  @Test
+  public void testMyDomainUrl() {
+    assertEquals("https://acme.my.salesforce.com", new SFDCPartnerAPIClient("", "", "acme.my.salesforce.com"){}.getMyDomainUrl());
+    assertEquals("https://acme.my.salesforce.com",
+        new SFDCPartnerAPIClient("", "", " https://acme.my.salesforce.com/services/Soap/u/55.0 "){}.getMyDomainUrl());
+
+    // missing URLs must not fail construction, only login
+    SFDCPartnerAPIClient missingUrl = new SFDCPartnerAPIClient("", "", null){};
+    assertNull(missingUrl.getMyDomainUrl());
+    Exception e = assertThrows(Exception.class, missingUrl::login);
+    assertTrue(Throwables.getStackTraceAsString(e).contains("SFDC My Domain URL is required"));
+    assertEquals("", new SFDCPartnerAPIClient("", "", ""){}.getMyDomainUrl());
+  }
 
   @Test
   public void testToPartner() {
